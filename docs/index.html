@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32-S3 Smart Home 3D Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+Thai:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+
+  <!-- Three.js Import Map (matching exact versions) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <!-- MQTT.js Browser WebSocket Bundle -->
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.3/dist/mqtt.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">S3</div>
+        <div>
+          <h1>ESP32-S3 Smart Home 3D</h1>
+          <p class="brand-sub">ระบบควบคุมหน้าต่าง &amp; ไฟอัตโนมัติแบบ Real-time</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="mode-switch" role="group" aria-label="Operating Mode">
+          <button id="btnModeSim" class="mode-btn active" type="button">โหมดจำลอง (Simulator)</button>
+          <button id="btnModeLive" class="mode-btn" type="button">เชื่อมต่อ ESP32-S3 (MQTT)</button>
+        </div>
+
+        <div id="connPill" class="conn-pill sim">
+          <span class="dot"></span>
+          <span id="connText">พร้อมจำลอง 3D</span>
+        </div>
+
+        <button id="btnPinoutModal" class="ghost-btn" type="button">ผังต่อสาย GPIO</button>
+        <button id="btnMqttModal" class="ghost-btn" type="button">ตั้งค่า MQTT / โค้ด</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- 3D House Viewport -->
+      <section class="viewport-section">
+        <div id="canvasHost" class="canvas-host"></div>
+
+        <!-- 3D Projected Sensor Pins Overlay -->
+        <div id="labelsLayer" class="labels-layer">
+          <div class="pin-tag" data-pin="window">
+            <span class="pin-dot"></span>
+            <div>
+              <strong>หน้าต่าง + Servo (GPIO 18)</strong>
+              <small id="tagWindowText">เปิด 90°</small>
+            </div>
+          </div>
+          <div class="pin-tag" data-pin="dht">
+            <span class="pin-dot"></span>
+            <div>
+              <strong>DHT11 (GPIO 15)</strong>
+              <small id="tagDhtText">28°C · 58%</small>
+            </div>
+          </div>
+          <div class="pin-tag" data-pin="mq2">
+            <span class="pin-dot"></span>
+            <div>
+              <strong>MQ-2 แก๊ส (GPIO 4)</strong>
+              <small id="tagMq2Text">12%</small>
+            </div>
+          </div>
+          <div class="pin-tag" data-pin="ldr">
+            <span class="pin-dot"></span>
+            <div>
+              <strong>LDR แสง (GPIO 5)</strong>
+              <small id="tagLdrText">สว่าง 75%</small>
+            </div>
+          </div>
+          <div class="pin-tag" data-pin="led">
+            <span class="pin-dot"></span>
+            <div>
+              <strong>LED ไฟบ้าน (GPIO 17)</strong>
+              <small id="tagLedText">ปิดอยู่</small>
+            </div>
+          </div>
+        </div>
+
+        <!-- Alert Banner over 3D scene -->
+        <div id="hazardBanner" class="hazard-banner hidden">
+          <span class="hazard-icon">⚠️</span>
+          <span id="hazardText">ตรวจพบค่าเกินกำหนด! Servo สั่งปิดหน้าต่างอัตโนมัติ</span>
+        </div>
+
+        <!-- Bottom Camera & View Controls -->
+        <div class="viewport-toolbar">
+          <div class="cam-group">
+            <button class="cam-btn active" data-view="overview" type="button">ภาพรวมบ้าน</button>
+            <button class="cam-btn" data-view="window" type="button">ซูมหน้าต่าง/Servo</button>
+            <button class="cam-btn" data-view="interior" type="button">มองภายในห้อง</button>
+            <button class="cam-btn" data-view="porch" type="button">หน้าบ้าน/ไฟ LED</button>
+          </div>
+          <div class="view-toggles">
+            <button id="btnToggleRoof" class="toggle-chip" type="button">เปิดหลังคา (Cutaway)</button>
+            <button id="btnToggleLabels" class="toggle-chip active" type="button">ป้ายขา GPIO</button>
+            <button id="btnToggleRotate" class="toggle-chip" type="button">หมุน 360°</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Telemetry & Control Sidebar -->
+      <aside class="sidebar">
+        <!-- Logic Status Summary -->
+        <section class="panel decision-panel">
+          <div class="panel-header">
+            <h2>สถานะการทำงานอัตโนมัติ</h2>
+            <span id="lastUpdateBadge" class="mini-badge">Simulator</span>
+          </div>
+          <div class="decision-cards">
+            <div id="windowDecisionBox" class="decision-row open">
+              <span class="decision-icon">🪟</span>
+              <div class="decision-copy">
+                <strong id="windowDecisionTitle">หน้าต่างเปิด (Servo 90°)</strong>
+                <p id="windowDecisionReason">ความชื้น ≤ 80%, แก๊ส ≤ 50% และอุณหภูมิ ≤ 35°C</p>
+              </div>
+            </div>
+            <div id="ledDecisionBox" class="decision-row off">
+              <span class="decision-icon">💡</span>
+              <div class="decision-copy">
+                <strong id="ledDecisionTitle">ไฟ LED ปิดอยู่ (GPIO 17)</strong>
+                <p id="ledDecisionReason">LDR ตรวจพบแสงสว่างเพียงพอ — ไม่ต้องเปิดไฟ</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Sensor Cards -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>ค่าจากเซ็นเซอร์ (ESP32-S3)</h2>
+            <span class="mini-badge">Live Telemetry</span>
+          </div>
+          <div class="sensor-grid">
+            <article class="sensor-card" id="cardHum">
+              <div class="sensor-top">
+                <span>💧 ความชื้น (DHT11)</span>
+                <span class="pin-chip">GPIO 15</span>
+              </div>
+              <div class="sensor-val"><span id="valHum">58.0</span><small>%</small></div>
+              <div class="meter-track">
+                <div id="barHum" class="meter-fill" style="width: 58%"></div>
+                <div id="markHum" class="meter-marker" style="left: 80%"></div>
+              </div>
+              <div class="sensor-foot">
+                <span id="statHum">ปกติ</span>
+                <span>ปิดเมื่อ &gt; <b id="lblHumMax">80</b>%</span>
+              </div>
+            </article>
+
+            <article class="sensor-card" id="cardGas">
+              <div class="sensor-top">
+                <span>🔥 แก๊ส/ควัน (MQ-2)</span>
+                <span class="pin-chip">GPIO 4</span>
+              </div>
+              <div class="sensor-val"><span id="valGas">12.0</span><small>%</small></div>
+              <div class="meter-track">
+                <div id="barGas" class="meter-fill" style="width: 12%"></div>
+                <div id="markGas" class="meter-marker" style="left: 50%"></div>
+              </div>
+              <div class="sensor-foot">
+                <span id="statGas">ปลอดภัย</span>
+                <span>ปิดเมื่อ &gt; <b id="lblGasMax">50</b>%</span>
+              </div>
+            </article>
+
+            <article class="sensor-card" id="cardTemp">
+              <div class="sensor-top">
+                <span>🌡️ อุณหภูมิ (DHT11)</span>
+                <span class="pin-chip">GPIO 15</span>
+              </div>
+              <div class="sensor-val"><span id="valTemp">28.0</span><small>°C</small></div>
+              <div class="meter-track">
+                <div id="barTemp" class="meter-fill" style="width: 56%"></div>
+                <div id="markTemp" class="meter-marker" style="left: 70%"></div>
+              </div>
+              <div class="sensor-foot">
+                <span id="statTemp">ปกติ</span>
+                <span>เปิดได้เมื่อ ≤ <b id="lblTempMax">35</b>°C</span>
+              </div>
+            </article>
+
+            <article class="sensor-card" id="cardLight">
+              <div class="sensor-top">
+                <span>☀️ แสงภายนอก (LDR)</span>
+                <span class="pin-chip">GPIO 5</span>
+              </div>
+              <div class="sensor-val"><span id="valLight">75.0</span><small>%</small></div>
+              <div class="meter-track">
+                <div id="barLight" class="meter-fill light-bar" style="width: 75%"></div>
+                <div id="markLight" class="meter-marker" style="left: 45%"></div>
+              </div>
+              <div class="sensor-foot">
+                <span id="statLight">สว่าง</span>
+                <span>มืดเมื่อ &lt; <b id="lblLdrMin">45</b>%</span>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Actuator Override Controls -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>สั่งงานอุปกรณ์ (Actuators)</h2>
+            <span id="controlTargetTag" class="mini-badge">จำลอง / ส่งคำสั่ง MQTT</span>
+          </div>
+          <div class="actuator-controls">
+            <div class="control-row">
+              <div>
+                <strong>หน้าต่าง Servo (GPIO 18)</strong>
+                <small id="servoAngleLabel">มุมปัจจุบัน: 90°</small>
+              </div>
+              <div class="seg-group" data-group="windowMode">
+                <button class="seg-btn active" data-val="auto" type="button">Auto</button>
+                <button class="seg-btn" data-val="open" type="button">เปิด</button>
+                <button class="seg-btn" data-val="close" type="button">ปิด</button>
+              </div>
+            </div>
+            <div class="control-row">
+              <div>
+                <strong>ไฟส่องสว่าง LED (GPIO 17)</strong>
+                <small id="ledStateLabel">สถานะ: ปิด (OFF)</small>
+              </div>
+              <div class="seg-group" data-group="ledMode">
+                <button class="seg-btn active" data-val="auto" type="button">Auto</button>
+                <button class="seg-btn" data-val="on" type="button">เปิดไฟ</button>
+                <button class="seg-btn" data-val="off" type="button">ปิดไฟ</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Simulator Panel -->
+        <section id="simPanel" class="panel">
+          <div class="panel-header">
+            <h2>จำลองค่าสภาพแวดล้อม (Simulator)</h2>
+            <span class="mini-badge">Interactive</span>
+          </div>
+          <div class="presets-row">
+            <button class="preset-btn" data-preset="normal" type="button">🌤️ ปกติ (เปิด)</button>
+            <button class="preset-btn" data-preset="humid" type="button">🌧️ ชื้น 88% (ปิด)</button>
+            <button class="preset-btn" data-preset="gas" type="button">⚠️ แก๊ส 68% (ปิด)</button>
+            <button class="preset-btn" data-preset="night" type="button">🌙 มืด 15% (ไฟติด)</button>
+            <button class="preset-btn" data-preset="day" type="button">☀️ สว่าง 90% (ไฟดับ)</button>
+          </div>
+          <div class="sliders-stack">
+            <label class="slider-item">
+              <span>ความชื้น (DHT11): <b id="simHumOut">58</b>%</span>
+              <input id="simHum" type="range" min="20" max="100" step="1" value="58">
+            </label>
+            <label class="slider-item">
+              <span>ค่าแก๊ส (MQ-2): <b id="simGasOut">12</b>%</span>
+              <input id="simGas" type="range" min="0" max="100" step="1" value="12">
+            </label>
+            <label class="slider-item">
+              <span>อุณหภูมิ (DHT11): <b id="simTempOut">28</b>°C</span>
+              <input id="simTemp" type="range" min="15" max="50" step="0.5" value="28">
+            </label>
+            <label class="slider-item">
+              <span>ความสว่าง (LDR): <b id="simLightOut">75</b>%</span>
+              <input id="simLight" type="range" min="0" max="100" step="1" value="75">
+            </label>
+          </div>
+        </section>
+
+        <!-- Threshold Tuning & Live Sparkline -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>กราฟแนวโน้ม &amp; ปรับเกณฑ์</h2>
+            <button id="btnResetThresholds" class="link-btn" type="button">คืนค่าเริ่มต้น</button>
+          </div>
+          <canvas id="trendChart" width="340" height="110" class="trend-chart"></canvas>
+          <div class="chart-legend">
+            <span><i class="lg-dot hum"></i>ชื้น%</span>
+            <span><i class="lg-dot gas"></i>แก๊ส%</span>
+            <span><i class="lg-dot temp"></i>อุณหภูมิ°C</span>
+            <span><i class="lg-dot light"></i>แสง%</span>
+          </div>
+          <details class="thresholds-details">
+            <summary>ปรับเกณฑ์ตัดการทำงาน (Sync กับ ESP32-S3 ได้)</summary>
+            <div class="threshold-grid">
+              <label>ปิดเมื่อชื้น &gt; (%)
+                <input id="thHumMax" type="number" min="20" max="99" value="80">
+              </label>
+              <label>ปิดเมื่อแก๊ส &gt; (%)
+                <input id="thGasMax" type="number" min="10" max="95" value="50">
+              </label>
+              <label>เปิดเมื่ออุณหภูมิ ≤ (°C)
+                <input id="thTempMax" type="number" min="15" max="60" value="35">
+              </label>
+              <label>ไฟติดเมื่อแสง &lt; (%)
+                <input id="thLdrMin" type="number" min="5" max="95" value="45">
+              </label>
+            </div>
+            <button id="btnApplyThresholds" class="primary-btn full-width" type="button">บันทึกและส่งเกณฑ์</button>
+          </details>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Pinout & Wiring Modal -->
+  <div id="pinoutModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>ผังต่อสาย ESP32-S3 ที่ปลอดภัยและถูกต้อง</h3>
+        <button class="close-modal" data-close="pinoutModal" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-callout">
+          <strong>ทำไมจึงย้ายขาจาก 32 / 34 / 35?</strong>
+          <p>บนบอร์ด <b>ESP32-S3</b> ขา <code>GPIO 26–32</code> ต่ออยู่กับ SPI Flash ภายใน และ <code>GPIO 33–37</code> ถูกใช้โดย Octal PSRAM (รุ่น N8R8/N16R8) รวมถึงไม่มีวงจร ADC อ่านค่า Analog ส่วนขา 34 บน ESP32 ปกติก็เป็น Input-only ใช้กับ DHT11 ไม่ได้ จึงปรับมาใช้พอร์ต <b>ADC1 + GPIO ที่ปลอดภัย 100%</b> พร้อมคง <b>Servo ไว้ที่ GPIO 18</b> ตามต้องการ</p>
+        </div>
+        <table class="pin-table">
+          <thead>
+            <tr>
+              <th>อุปกรณ์</th>
+              <th>ขาเดิมที่ระบุ</th>
+              <th>ขาแนะนำ (ESP32-S3)</th>
+              <th>หมายเหตุการต่อสาย</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>🔥 MQ-2 Gas (AO)</td>
+              <td><s>32</s></td>
+              <td><b>GPIO 4</b> (ADC1_CH3)</td>
+              <td>ใช้ R แบ่งแรงดัน 10kΩ + 20kΩ ลดจาก 5V → 3.3V ก่อนเข้า GPIO 4</td>
+            </tr>
+            <tr>
+              <td>☀️ LDR แสง (AO)</td>
+              <td><s>35</s></td>
+              <td><b>GPIO 5</b> (ADC1_CH4)</td>
+              <td>จ่ายไฟโมดูล 3.3V (ปรับโพลาริตีได้ใน <code>config.h</code>)</td>
+            </tr>
+            <tr>
+              <td>💧 DHT11 (DATA)</td>
+              <td><s>34</s></td>
+              <td><b>GPIO 15</b> (Digital I/O)</td>
+              <td>VCC 3.3V, DATA → GPIO 15, GND (มี R pull-up 10kΩ บนโมดูล)</td>
+            </tr>
+            <tr>
+              <td>🪟 Servo หน้าต่าง</td>
+              <td>18</td>
+              <td><b>GPIO 18</b> (LEDC PWM)</td>
+              <td>สายสัญญาณเข้า GPIO 18, สายไฟแดงเข้า <b>5V</b> เท่านั้น (ห้ามใช้ 3.3V) และต่อ GND ร่วมกัน</td>
+            </tr>
+            <tr>
+              <td>💡 LED ไฟบ้าน</td>
+              <td>-</td>
+              <td><b>GPIO 17</b> (Digital Out)</td>
+              <td>ต่อ R 220Ω–330Ω อนุกรมกับขาบวก LED และขาลบลง GND</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- MQTT Config & Code Generator Modal -->
+  <div id="mqttModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>ตั้งค่าการเชื่อมต่อ ESP32-S3 (MQTT over WSS)</h3>
+        <button class="close-modal" data-close="mqttModal" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-stack">
+          <label>MQTT Broker (WebSocket Secure สำหรับ GitHub Pages HTTPS)
+            <select id="mqttBrokerUrl">
+              <option value="wss://broker.emqx.io:8084/mqtt">EMQX Public (wss://broker.emqx.io:8084/mqtt)</option>
+              <option value="wss://broker.hivemq.com:8884/mqtt">HiveMQ Public (wss://broker.hivemq.com:8884/mqtt)</option>
+            </select>
+          </label>
+          <label>Topic Prefix (ต้องตรงกับในไฟล์ <code>config.h</code> ของ ESP32-S3)
+            <input id="mqttTopicPrefix" type="text" value="esp32s3/smart-home/korn-house-01">
+          </label>
+          <div class="modal-actions">
+            <button id="btnConnectMqtt" class="primary-btn" type="button">บันทึกและเชื่อมต่อ Live MQTT</button>
+            <button id="btnTestPublish" class="ghost-btn" type="button">ทดสอบส่ง Packet</button>
+          </div>
+        </div>
+
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span>คัดลอกค่านี้ไปวางใน <code>firmware/esp32s3_smart_home/config.h</code></span>
+            <button id="btnCopySnippet" class="link-btn" type="button">คัดลอกโค้ด</button>
+          </div>
+          <pre id="configSnippet"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
